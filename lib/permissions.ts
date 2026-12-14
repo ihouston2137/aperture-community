@@ -190,6 +190,18 @@ export const permissionGroups: PermissionGroup[] = [
     ],
   },
   {
+    key: "planner",
+    label: "Planner",
+    permissions: [
+      {
+        // Each project is private to whoever created it; this grant is the
+        // door to /planner, not a window onto anybody else's projects.
+        key: "planner.use",
+        label: "Create and manage their own Planner projects",
+      },
+    ],
+  },
+  {
     key: "system",
     label: "System",
     permissions: [
@@ -311,6 +323,18 @@ export const communityPermissionGroups: PermissionGroup[] = [
     label: "Tests",
     permissions: [
       { key: "tests.results", label: "See test results and who scored what" },
+    ],
+  },
+  {
+    // The same key the management group offers: a captain or sub-team lead
+    // planning a season is usually a member, not an administrator.
+    key: "community-planner",
+    label: "Planner",
+    permissions: [
+      {
+        key: "planner.use",
+        label: "Create and manage their own Planner projects",
+      },
     ],
   },
 ];

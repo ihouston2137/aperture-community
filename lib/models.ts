@@ -1939,3 +1939,33 @@ const CalendarStyleSchema = new Schema<any>(
 );
 
 export const CalendarStyle = model("CalendarStyle", CalendarStyleSchema);
+
+/* ------------------------------------------------------------------ Planner */
+
+/**
+ * One Planner project: a plan document (see `lib/planner-types.ts`) owned by
+ * the member who created it.
+ *
+ * The plan is kept whole, as the JSON the editor works on, rather than split
+ * into task and workstream collections: it is always read and written as one
+ * piece, and its shape is normalized in `normalizePlan` rather than here.
+ *
+ * `revision` goes up by one on every save of the plan. A save names the
+ * revision it was editing, and is refused when that is no longer the latest —
+ * so a project open in two tabs cannot have one quietly overwrite the other.
+ */
+const PlannerProjectSchema = new Schema<any>(
+  {
+    owner: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    name: { type: String, required: true, trim: true },
+    plan: { type: Mixed, required: true },
+    revision: { type: Number, default: 0 },
+    /** Counts for the project list, so it never has to read every plan. */
+    taskCount: { type: Number, default: 0 },
+    doneCount: { type: Number, default: 0 },
+  },
+  { timestamps: true, minimize: false }
+);
+PlannerProjectSchema.index({ owner: 1, updatedAt: -1 });
+
+export const PlannerProject = model("PlannerProject", PlannerProjectSchema);
