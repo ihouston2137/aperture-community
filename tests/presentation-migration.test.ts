@@ -43,7 +43,7 @@ test("editable PDF conversion preserves shapes, text styles, images, and stackin
     assert.ok(Math.abs(rectangle.x - 20*2560/600) < 0.001);
     assert.equal(bitmap.locked, false);
     assert.equal(entries[3].png!.subarray(1,4).toString(), "PNG");
-    assert.equal(entries[3].pixelWidth, 20);
+    assert.equal(entries[3].pixelWidth, 128);
     assert.ok(page.editable!.warnings.some(warning => warning.includes("fonts")));
     assert.deepEqual(duplicateSlide(saved.slides[0]).objects[0].vectorPath, rectangle.vectorPath);
     checked = true;
@@ -51,11 +51,11 @@ test("editable PDF conversion preserves shapes, text styles, images, and stackin
   assert.ok(checked);
 });
 
-test("editable PDF conversion falls back per page for clipping and block limits", async () => {
+test("editable PDF conversion falls back per page for non-rectangular clipping and block limits", async () => {
   const pdf = new jsPDF();
   pdf.text("Supported page", 10, 10);
   pdf.addPage();
-  pdf.rect(10, 10, 40, 40); pdf.clip(); pdf.discardPath(); pdf.text("Clipped", 20, 20);
+  pdf.triangle(10, 10, 50, 10, 30, 50, null); pdf.clip(); pdf.discardPath(); pdf.text("Clipped", 20, 20);
   pdf.addPage();
   for (let i = 0; i < 101; i++) pdf.rect(10 + i % 10, 10 + Math.floor(i/10), 1, 1, "F");
   const reasons: (string | undefined)[] = [];
@@ -69,6 +69,47 @@ test("editable PDF conversion falls back per page for clipping and block limits"
   assert.equal(reasons[0], undefined);
   assert.match(reasons[1]!, /clip/i);
   assert.match(reasons[2]!, /100-block/);
+});
+
+test("rectangular PDF crops and form graphics remain editable and preserve crop geometry", async () => {
+  const pdf = new jsPDF({ unit: "pt", format: [600,400], orientation: "landscape" });
+  pdf.saveGraphicsState();
+  pdf.rect(20,20,50,50,null); pdf.clip(); pdf.discardPath();
+  pdf.setFillColor("#ff0000"); pdf.rect(0,0,100,100,"F");
+  pdf.setFontSize(12); pdf.text("Clipped text",25,45);
+  pdf.restoreGraphicsState();
+  pdf.rect(200,200,20,20,"F");
+  pdf.beginFormObject(0,0,100,100,pdf.unitMatrix);
+  pdf.rect(10,10,40,40,"F");
+  pdf.endFormObject("shape");
+  pdf.doFormObject("shape",pdf.unitMatrix);
+  await renderPdfSlides(new Uint8Array(pdf.output("arraybuffer")), async page => {
+    assert.equal(page.editable?.fallbackReason,undefined);
+    const objects = page.editable!.objects.map(e=>e.object);
+    assert.equal(objects.length,4);
+    const polygon = objects[0].clipPolygon!;
+    assert.ok(Math.abs(polygon[0].x-0.2)<0.001);
+    assert.ok(Math.abs(polygon[2].x-0.7)<0.001);
+    assert.ok(objects[1].clipPolygon);
+    assert.equal(objects[2].clipPolygon,undefined);
+    assert.ok(objects[3].clipPolygon);
+    const saved = normalizeDeck({ title:"Crop",aspect:"custom",pageUnit:"px",customWidth:page.width,customHeight:page.height,slides:[{...newSlide(),objects}] });
+    assert.deepEqual(saved.slides[0].objects[0].clipPolygon,polygon);
+    assert.deepEqual(duplicateSlide(saved.slides[0]).objects[0].clipPolygon,polygon);
+  },undefined,2560,"editable");
+});
+
+test("stretched and rotated PDF images stay individual image blocks", async () => {
+  const pdf = new jsPDF({unit:"pt",format:[600,400],orientation:"landscape"});
+  const image = createCanvas(20,20); image.getContext("2d").fillRect(0,0,20,20);
+  pdf.addImage(image.toDataURL("image/png"),"PNG",20,20,100,40);
+  pdf.addImage(image.toDataURL("image/png"),"PNG",200,200,40,40,undefined,undefined,30);
+  await renderPdfSlides(new Uint8Array(pdf.output("arraybuffer")),async page=>{
+    assert.equal(page.editable?.fallbackReason,undefined);
+    assert.equal(page.editable!.objects.length,2);
+    assert.ok(page.editable!.objects.every(e=>e.object.type === "image" && e.png!.length > 0));
+    assert.ok(Math.abs(page.editable!.objects[0].object.width/page.editable!.objects[0].object.height-2.5)<0.001);
+  },undefined,2560,"editable");
 });
 
 test("page-image mode does not invoke editable conversion", async () => {

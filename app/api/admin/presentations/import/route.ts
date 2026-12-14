@@ -55,6 +55,7 @@ export async function POST(request: Request) {
   let saved = false;
   const warnings: string[] = [];
   let convertedPages = 0;
+  const blocks = { text: 0, shapes: 0, images: 0 };
   try {
     await connectDB();
     async function saveImage(png: Buffer, width: number, height: number, label: string) {
@@ -82,6 +83,9 @@ export async function POST(request: Request) {
       if (page.editable && !page.editable.fallbackReason) {
         const slide = { ...newSlide(), name: `Page ${page.number}`, objects: page.editable.objects.map(entry => entry.object) };
         for (const [index, entry] of page.editable.objects.entries()) {
+          if (entry.object.type === "text") blocks.text++;
+          else if (entry.object.type === "image") blocks.images++;
+          else blocks.shapes++;
           request.signal.throwIfAborted();
           if (!entry.png) continue;
           const media = await saveImage(entry.png, entry.pixelWidth!, entry.pixelHeight!, `Page ${page.number} image ${index + 1}`);
@@ -108,7 +112,7 @@ export async function POST(request: Request) {
     saved = true;
     try { revalidatePath("/admin/presentations"); }
     catch (error) { console.error("PDF import cache refresh failed", { importId: id, error }); }
-    return Response.json({ id, pages: slides.length, convertedPages, fallbackPages: mode === "editable" ? slides.length - convertedPages : 0, warnings }, { status: 201 });
+    return Response.json({ id, pages: slides.length, convertedPages, fallbackPages: mode === "editable" ? slides.length - convertedPages : 0, blocks, warnings }, { status: 201 });
   } catch (error) {
     console.error("PDF import failed", { importId: id, pagesRendered: slides.length, error });
     if (!saved) {

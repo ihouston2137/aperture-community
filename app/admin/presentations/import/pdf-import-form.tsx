@@ -46,10 +46,13 @@ export function PdfImportForm() {
   }
 
   if (completed) return <section className="admin-panel pdf-import-form">
-    <h2>Presentation imported</h2>
+    <h2>{completed.convertedPages ? "Presentation imported" : "PDF kept as page images"}</h2>
     <p role="status">Editable pages: {completed.convertedPages ?? 0}. Pages kept as images: {completed.fallbackPages ?? 0}.</p>
+    {completed.blocks && <p>Created {completed.blocks.text} text blocks, {completed.blocks.shapes} shape blocks, and {completed.blocks.images} extracted image blocks.</p>}
+    {!completed.convertedPages && <p role="alert">Editable conversion could not convert these pages. The draft contains page images only. The reasons are listed below.</p>}
+    {!!completed.convertedPages && completed.blocks?.text === 0 && completed.blocks?.shapes === 0 && <p role="alert">Only image content was extracted. No editable text or shapes were found; scanned or flattened PDFs require OCR or an original document with text and vector content.</p>}
     <p>Review the result before publishing. Conversion notes are also saved in each page’s notes.</p>
-    {!!completed.warnings?.length && <details><summary>Conversion notes ({completed.warnings.length})</summary><ul>{completed.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></details>}
+    {!!completed.warnings?.length && <details open={!!completed.fallbackPages}><summary>Conversion notes ({completed.warnings.length})</summary><ul>{completed.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></details>}
     <Link className="btn btn-primary" href={`/admin/presentations/${completed.id}/edit`}>Open presentation</Link>
     <button type="button" className="btn" onClick={() => { setCompleted(null); setFile(null); setMode("image"); }}>Import another PDF</button>
   </section>;

@@ -10,6 +10,8 @@ import { sanitizeMediaPath } from "./protected-media-url";
 import type { StyleValues } from "./style-values";
 export type SlideObject = {
   id: string;
+  /** PDF crop in object-local fractions; preserved by resizing and rotation. */
+  clipPolygon?: { x: number; y: number }[];
   vectorPath?: { d: string; viewBox: string; fillRule: "nonzero" | "evenodd"; lineCap: "butt" | "round" | "square"; lineJoin: "miter" | "round" | "bevel"; miterLimit: number };
   /** Identifies objects materialized by Apply layout, separate from page content. */
   layoutSourceId?: string;
@@ -486,6 +488,8 @@ export function normalizeDeck(input: unknown): Deck {
             borderColor: string(o.borderColor, 100) || "#16181d",
             borderRadius: number(o.borderRadius, 0, 200, 0),
             id: id(o.id),
+            clipPolygon: Array.isArray(o.clipPolygon) && o.clipPolygon.length === 4 && o.clipPolygon.every(p => p && Number.isFinite(p.x) && Number.isFinite(p.y))
+              ? o.clipPolygon.map(p => ({ x: p.x, y: p.y })) : undefined,
             vectorPath: o.type === "block" && block?.type === "customShape" && o.vectorPath
               && /^[MLCQZmlcqz0-9eE.,+\s-]+$/.test(o.vectorPath.d) && o.vectorPath.d.length <= 100000
               && /^0 0 [\d.]+ [\d.]+$/.test(o.vectorPath.viewBox)

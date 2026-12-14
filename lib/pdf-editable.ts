@@ -2,7 +2,8 @@ import type { PDFPageProxy, PDFOperatorList, TextContent } from "pdfjs-dist/type
 import { newSlideBlock, type SlideObject } from "./presentation";
 
 type Matrix = number[];
-type State = { matrix: Matrix; fill: string; stroke: string; width: number; fillAlpha: number; strokeAlpha: number; font: string; textMode: number; cap: number; join: number; miter: number; dash: boolean };
+type ClipRect = { left: number; top: number; right: number; bottom: number };
+type State = { matrix: Matrix; clip: ClipRect | null; fill: string; stroke: string; width: number; fillAlpha: number; strokeAlpha: number; font: string; textMode: number; cap: number; join: number; miter: number; dash: boolean };
 export type EditablePdfObject = { object: SlideObject; png?: Buffer; pixelWidth?: number; pixelHeight?: number };
 export type EditablePdfPage = { objects: EditablePdfObject[]; warnings: string[]; fallbackReason?: string };
 class UnsupportedPdfFeature extends Error {}
@@ -31,18 +32,46 @@ export async function convertEditablePdf(page: PDFPageProxy, captured: { operato
     const { OPS, ImageKind } = await import("pdfjs-dist/legacy/build/pdf.mjs");
     const { createCanvas, ImageData } = await import("@napi-rs/canvas");
     const { operators, text } = captured;
-    let state: State = { matrix: [...viewport.transform], fill: "#000000", stroke: "#000000", width: 1, fillAlpha: 1, strokeAlpha: 1, font: "", textMode: 0, cap: 0, join: 0, miter: 10, dash: false };
+    let state: State = { matrix: [...viewport.transform], clip: null, fill: "#000000", stroke: "#000000", width: 1, fillAlpha: 1, strokeAlpha: 1, font: "", textMode: 0, cap: 0, join: 0, miter: 10, dash: false };
+    let pendingClip = false;
     const stack: State[] = [];
     const entries: (EditablePdfObject & { order: number })[] = [];
-    const characters: { char: string; color: string; font: string; order: number }[] = [];
+    const characters: { char: string; color: string; font: string; order: number; clip: ClipRect | null }[] = [];
     const warnings = new Set<string>();
     let imageBytes = 0;
-    const add = (entry: EditablePdfObject, order: number) => {
+    const add = (entry: EditablePdfObject, order: number, clip: ClipRect | null = state.clip) => {
       if (entries.length >= 100) unsupported("Page exceeds the builder's 100-block limit");
       const o = entry.object;
       if (![o.x, o.y, o.width, o.height, o.fontSize, o.rotation].every(Number.isFinite) || Math.abs(o.x) > 32000 || Math.abs(o.y) > 32000 || o.width > 32000 || o.height > 32000)
         unsupported("Unsupported object dimensions");
+      if (clip) {
+        if (clip.right <= clip.left || clip.bottom <= clip.top) return;
+        const angle = o.rotation * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
+        const cx = o.x + o.width / 2, cy = o.y + o.height / 2;
+        o.clipPolygon = [[clip.left, clip.top], [clip.right, clip.top], [clip.right, clip.bottom], [clip.left, clip.bottom]].map(([x,y]) => ({
+          x: ((x-cx)*cos+(y-cy)*sin+o.width/2)/o.width,
+          y: (-(x-cx)*sin+(y-cy)*cos+o.height/2)/o.height,
+        }));
+      }
       entries.push({ ...entry, order });
+    };
+    const clipRectangle = (points: { x: number; y: number }[]) => {
+      // PDF exporters commonly wrap the entire page, or each element, in a
+      // rectangular clip. Keep that crop instead of rejecting all page content.
+      const corners = points.length === 5 && Math.hypot(points[0].x-points[4].x, points[0].y-points[4].y) < 0.01 ? points.slice(0,4) : points;
+      if (corners.length !== 4 || corners.some((p, i) => {
+        const next = corners[(i+1)%4];
+        return Math.abs(p.x-next.x) > 0.01 && Math.abs(p.y-next.y) > 0.01;
+      })) unsupported("Non-rectangular clipping paths");
+      const rect = { left: Math.min(...corners.map(p=>p.x)), top: Math.min(...corners.map(p=>p.y)), right: Math.max(...corners.map(p=>p.x)), bottom: Math.max(...corners.map(p=>p.y)) };
+      if (state.clip) {
+        rect.left = Math.max(rect.left,state.clip.left); rect.top = Math.max(rect.top,state.clip.top);
+        rect.right = Math.min(rect.right,state.clip.right); rect.bottom = Math.min(rect.bottom,state.clip.bottom);
+      }
+      state.clip = rect;
+    };
+    const clipBox = (bbox: number[], matrix = state.matrix) => {
+      clipRectangle([point(matrix,bbox[0],bbox[1]), point(matrix,bbox[2],bbox[1]), point(matrix,bbox[2],bbox[3]), point(matrix,bbox[0],bbox[3])]);
     };
     const plainOps = new Set<number>([OPS.dependency, OPS.beginText, OPS.endText, OPS.setCharSpacing, OPS.setWordSpacing, OPS.setHScale, OPS.setLeading, OPS.setTextRise, OPS.moveText, OPS.setLeadingMoveText, OPS.setTextMatrix, OPS.nextLine, OPS.setRenderingIntent, OPS.setFlatness, OPS.markPoint, OPS.markPointProps, OPS.beginMarkedContent, OPS.endMarkedContent, OPS.beginCompat, OPS.endCompat]);
     for (let index = 0; index < operators.fnArray.length; index++) {
@@ -52,6 +81,25 @@ export async function convertEditablePdf(page: PDFPageProxy, captured: { operato
       if (op === OPS.save) { stack.push(structuredClone(state)); continue; }
       if (op === OPS.restore) { state = stack.pop() ?? unsupported("Unbalanced graphics state"); continue; }
       if (op === OPS.transform) { state.matrix = multiply(state.matrix, args); continue; }
+      if (op === OPS.beginMarkedContentProps && args[0] !== "OC") continue;
+      if (op === OPS.clip || op === OPS.eoClip) { pendingClip = true; continue; }
+      if (op === OPS.endPath && !pendingClip) continue;
+      if (op === OPS.paintFormXObjectBegin) {
+        stack.push(structuredClone(state));
+        if (args[0]) state.matrix = multiply(state.matrix, args[0]);
+        if (args[1]) clipBox(args[1]);
+        continue;
+      }
+      if (op === OPS.paintFormXObjectEnd || op === OPS.endGroup) {
+        state = stack.pop() ?? unsupported("Unbalanced graphics container"); continue;
+      }
+      if (op === OPS.beginGroup) {
+        const group = args[0];
+        if (group.knockout || group.isGray || group.smask || group.hasSoftMask || state.fillAlpha !== 1 || (group.needsIsolation && group.isolated)) unsupported("Transparency groups with compositing effects");
+        stack.push(structuredClone(state));
+        if (group.bbox) clipBox(group.bbox, group.matrix ? multiply(state.matrix, group.matrix) : state.matrix);
+        continue;
+      }
       if (op === OPS.setFillRGBColor) { state.fill = args[0]; continue; }
       if (op === OPS.setStrokeRGBColor) { state.stroke = args[0]; continue; }
       if (op === OPS.setFillTransparent) { state.fill = "transparent"; continue; }
@@ -73,7 +121,7 @@ export async function convertEditablePdf(page: PDFPageProxy, captured: { operato
           else if (key === "ML") state.miter = value;
           else if (key === "D") state.dash = value[0].length > 0;
           else if (key === "Font") state.font = value[0];
-          else if ((key === "BM" && value === "source-over") || (key === "SMask" && !value)) continue;
+          else if ((key === "BM" && value === "source-over") || ((key === "SMask" || key === "TR") && !value) || key === "RI" || key === "FL") continue;
           else unsupported("Transparency masks, blend modes, or transfer effects");
         }
         continue;
@@ -82,14 +130,14 @@ export async function convertEditablePdf(page: PDFPageProxy, captured: { operato
         if (state.textMode !== 0) unsupported("Outlined, clipped, or invisible text");
         for (const glyph of args[0]) {
           if (typeof glyph === "number") continue;
-          for (const char of compact(glyph.unicode ?? "")) characters.push({ char, color: color(state.fill, state.fillAlpha), font: state.font, order: index });
+          for (const char of compact(glyph.unicode ?? "")) characters.push({ char, color: color(state.fill, state.fillAlpha), font: state.font, order: index, clip: state.clip });
           if (characters.length > 100000) unsupported("Page contains too much text for editable conversion");
         }
         continue;
       }
       if (op === OPS.constructPath) {
         const [paint, paths] = args;
-        if (![OPS.fill, OPS.eoFill, OPS.stroke, OPS.closeStroke, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke].includes(paint)) unsupported("Clipping paths");
+        if (![OPS.endPath, OPS.fill, OPS.eoFill, OPS.stroke, OPS.closeStroke, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke].includes(paint)) unsupported("Unsupported path painting");
         const raw = paths[0];
         if (!ArrayBuffer.isView(raw) && !Array.isArray(raw)) unsupported("Unsupported vector path");
         const values = Array.from(raw as ArrayLike<number>);
@@ -105,6 +153,13 @@ export async function convertEditablePdf(page: PDFPageProxy, captured: { operato
         }
         if (!all.length) continue;
         if (all.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y))) unsupported("Invalid vector coordinates");
+        const previousClip = state.clip;
+        if (pendingClip) {
+          if (commands.some(c => c.op !== "M" && c.op !== "L" && c.op !== "Z") || commands.filter(c=>c.op === "M").length !== 1) unsupported("Non-rectangular clipping paths");
+          clipRectangle(all);
+          pendingClip = false;
+        }
+        if (paint === OPS.endPath) continue;
         const x = Math.min(...all.map(p => p.x)), y = Math.min(...all.map(p => p.y));
         const width = Math.max(1, Math.max(...all.map(p => p.x)) - x), height = Math.max(1, Math.max(...all.map(p => p.y)) - y);
         let d = commands.map(c => c.op + c.points.map(p => `${+(p.x-x).toFixed(4)} ${+(p.y-y).toFixed(4)}`).join(" ")).join(" ");
@@ -120,15 +175,12 @@ export async function convertEditablePdf(page: PDFPageProxy, captured: { operato
         object.x = x; object.y = y; object.width = width; object.height = height;
         object.block = { ...object.block!, color: fill ? color(state.fill, state.fillAlpha) : "transparent", borderColor: color(state.stroke, state.strokeAlpha), borderWidth: stroke ? strokeWidth / 16 : 0 };
         object.vectorPath = { d, viewBox: `0 0 ${width.toFixed(4)} ${height.toFixed(4)}`, fillRule: [OPS.eoFill, OPS.eoFillStroke, OPS.closeEOFillStroke].includes(paint) ? "evenodd" : "nonzero", lineCap: (["butt", "round", "square"] as const)[state.cap] ?? "butt", lineJoin: (["miter", "round", "bevel"] as const)[state.join] ?? "miter", miterLimit: state.miter };
-        add({ object }, index);
+        add({ object }, index, previousClip);
         continue;
       }
       if (op === OPS.paintImageXObject || op === OPS.paintInlineImageXObject) {
-        if (state.fillAlpha !== 1) unsupported("Image transparency effects");
         const image = op === OPS.paintInlineImageXObject ? args[0] : (args[0].startsWith("g_") ? page.commonObjs : page.objs).get(args[0]);
         const m = state.matrix;
-        // Unit PDF image coordinates point up; image pixel coordinates point down.
-        if (Math.abs(m[1]) > 0.001 || Math.abs(m[2]) > 0.001 || m[0] <= 0 || m[3] >= 0) unsupported("Rotated, mirrored, or skewed images");
         if (!image?.data || image.width * image.height > 16000000) unsupported("Image data is unavailable or too large");
         const rgba = new Uint8ClampedArray(image.width * image.height * 4);
         if (image.kind === ImageKind.RGBA_32BPP) rgba.set(image.data);
@@ -141,17 +193,28 @@ export async function convertEditablePdf(page: PDFPageProxy, captured: { operato
             rgba[i] = rgba[i+1] = rgba[i+2] = value; rgba[i+3] = 255;
           }
         } else unsupported("Unsupported image format");
-        const canvas = createCanvas(image.width, image.height);
+        // Bake the PDF image transform into this image alone. Rotated, mirrored,
+        // stretched, and skewed images remain separate editable image blocks.
+        const corners = [point(m,0,0), point(m,1,0), point(m,1,1), point(m,0,1)];
+        const x = Math.min(...corners.map(p=>p.x)), y = Math.min(...corners.map(p=>p.y));
+        const width = Math.max(...corners.map(p=>p.x))-x, height = Math.max(...corners.map(p=>p.y))-y;
+        if (!Number.isFinite(width+height) || width < 0.001 || height < 0.001) continue;
+        const scale = Math.min(1,3840/Math.max(width,height));
+        const pixelWidth = Math.max(1,Math.ceil(width*scale)), pixelHeight = Math.max(1,Math.ceil(height*scale));
+        const source = createCanvas(image.width,image.height);
+        const canvas = createCanvas(pixelWidth,pixelHeight);
         try {
-          canvas.getContext("2d").putImageData(new ImageData(rgba, image.width, image.height), 0, 0);
-          const object = { ...newSlideBlock("image"), x: m[4], y: m[5]+m[3], width: m[0], height: -m[3], imageFit: "contain" as const, imageRatio: m[0]/-m[3], alt: "Imported PDF image" };
-          // Contain image blocks cannot reproduce intentional image stretching.
-          if (Math.abs(image.width/image.height-object.imageRatio) > 0.01) unsupported("Stretched images");
+          source.getContext("2d").putImageData(new ImageData(rgba, image.width, image.height), 0, 0);
+          const context = canvas.getContext("2d"), sx = pixelWidth/width, sy = pixelHeight/height;
+          context.setTransform(m[0]/image.width*sx, m[1]/image.width*sy, -m[2]/image.height*sx, -m[3]/image.height*sy, (m[4]+m[2]-x)*sx, (m[5]+m[3]-y)*sy);
+          context.globalAlpha = state.fillAlpha;
+          context.drawImage(source,0,0);
+          const object = { ...newSlideBlock("image"), x, y, width, height, imageFit: "contain" as const, imageRatio: width/height, alt: "Imported PDF image" };
           const png = await canvas.encode("png");
           imageBytes += png.length;
           if (imageBytes > 50 * 1024 * 1024) unsupported("Extracted images exceed the per-page storage limit");
-          add({ object, png, pixelWidth: image.width, pixelHeight: image.height }, index);
-        } finally { canvas.width = canvas.height = 1; }
+          add({ object, png, pixelWidth, pixelHeight }, index);
+        } finally { canvas.width = canvas.height = source.width = source.height = 1; }
         continue;
       }
       const reason = new Map<number, string>([
@@ -174,7 +237,7 @@ export async function convertEditablePdf(page: PDFPageProxy, captured: { operato
       if (styles.length !== chars.length || styles.some((s, i) => s.char !== chars[i])) unsupported("Text order could not be matched reliably");
       cursor += chars.length;
       const first = styles[0];
-      if (styles.some(s => s.color !== first.color || s.font !== first.font)) unsupported("Mixed styles inside a text run");
+      if (styles.some(s => s.color !== first.color || s.font !== first.font || JSON.stringify(s.clip) !== JSON.stringify(first.clip))) unsupported("Mixed styles inside a text run");
       if (entries.some(e => e.order > first.order && e.order < styles.at(-1)!.order)) unsupported("Interleaved text and artwork");
       const font = page.commonObjs.get(item.fontName);
       const metrics = text.styles[item.fontName];
@@ -194,7 +257,7 @@ export async function convertEditablePdf(page: PDFPageProxy, captured: { operato
         width, height, rotation: angle*180/Math.PI, fontSize, fontFamily: family, color: first.color,
         html: `<p style="margin:0;line-height:1.3;white-space:pre;font-weight:${weight};font-style:${italic}">${escape(item.str)}</p>` };
       warnings.add("Text uses substitute browser fonts; review line lengths and spacing.");
-      add({ object }, first.order);
+      add({ object }, first.order, first.clip);
     }
     if (cursor !== characters.length) unsupported("Some PDF text could not be extracted");
     if (!entries.length) unsupported("No editable content was found (OCR is not supported)");

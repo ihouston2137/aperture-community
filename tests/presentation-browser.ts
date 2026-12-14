@@ -203,7 +203,7 @@ async function main() {
     embeddedImage.getContext("2d").fillStyle = "#00ff00";
     embeddedImage.getContext("2d").fillRect(0,0,30,30);
     editablePdf.addImage(embeddedImage.toDataURL("image/png"), "PNG", 200,200,30,30);
-    editablePdf.addPage(); editablePdf.rect(10,10,50,50); editablePdf.clip(); editablePdf.discardPath(); editablePdf.text("Fallback", 20,20);
+    editablePdf.addPage(); editablePdf.triangle(10,10,50,10,30,50,null); editablePdf.clip(); editablePdf.discardPath(); editablePdf.text("Fallback", 20,20);
     await page.goto(`${baseURL}/admin/presentations/import`);
     assert.equal(await page.getByLabel("Import mode", { exact: true }).inputValue(), "image");
     await page.getByLabel("Import mode", { exact: true }).selectOption("editable");
@@ -236,6 +236,25 @@ async function main() {
     const editableDownload = page.waitForEvent("download");
     await page.getByRole("button", { name: "Presentation PDF", exact: true }).click();
     assert.match((await editableDownload).suggestedFilename(), /\.pdf$/);
+    // A real browser export uses page clipping and tagged text; the original
+    // editable implementation incorrectly flattened this entire page.
+    const sourcePage = await context.newPage();
+    await sourcePage.setContent('<html><body><h1 style="color:#123456">Real exported presentation</h1><div style="background:#ff0000;width:100px;height:50px"></div><p>Text inside a normal browser PDF export.</p></body></html>');
+    const browserPdf = await sourcePage.pdf({ width:"960px",height:"540px",printBackground:true,tagged:true });
+    await sourcePage.close();
+    await page.goto(`${baseURL}/admin/presentations/import`);
+    await page.getByLabel("Import mode",{exact:true}).selectOption("editable");
+    await page.getByLabel("PDF file",{exact:true}).setInputFiles({name:"browser-export.pdf",mimeType:"application/pdf",buffer:browserPdf});
+    await page.getByRole("button",{name:"Import PDF",exact:true}).click();
+    await page.getByRole("status").filter({hasText:"Editable pages: 1. Pages kept as images: 0."}).waitFor();
+    await page.getByRole("link",{name:"Open presentation",exact:true}).click();
+    await page.waitForURL("**/admin/presentations/*/edit");
+    await page.locator(".deck-object").first().waitFor();
+    const browserImport = (await Presentation.findById(page.url().split("/").at(-2)!).lean<any>()).deck;
+    assert.ok(browserImport.slides[0].objects.some((o:any)=>o.type === "text" && o.html.includes("Real exported presentation")));
+    assert.ok(browserImport.slides[0].objects.some((o:any)=>o.vectorPath));
+    assert.equal(browserImport.slides[0].objects.some((o:any)=>o.type === "image"),false);
+    await page.screenshot({path:"backups/test-artifacts/pdf-browser-export-import.png",fullPage:true});
     for (const type of ["Shape", "Custom shape"]) {
       await page.goto(`${baseURL}/admin/presentations/new`);
       await page.getByRole("button", { name: type, exact: true }).click();

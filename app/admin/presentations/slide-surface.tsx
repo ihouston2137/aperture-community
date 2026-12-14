@@ -107,6 +107,7 @@ export function objectStyle(object: SlideObject): React.CSSProperties {
     color: object.color,
     fontSize: object.fontSize,
     fontFamily: object.fontFamily || undefined,
+    clipPath: object.clipPolygon ? `polygon(${object.clipPolygon.map(p => `${p.x*100}% ${p.y*100}%`).join(",")})` : undefined,
     overflow: object.type === "line" || hasShapeOutline ? "visible" : "hidden",
   };
 }
