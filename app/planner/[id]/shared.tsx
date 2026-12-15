@@ -100,6 +100,7 @@ export function filterTasks(plan: Plan, f: Filters, useStatus = true) {
       const hay = [
         t.title, t.description, t.assignee, wsById(plan, t.workstream)?.name,
         ...t.subteams.map((s) => stById(plan, s)?.name), ...t.decisions.map((d) => d.text),
+        ...t.milestones.map((m) => m.name),
       ].join(" ").toLowerCase();
       if (!hay.includes(q)) return false;
     }

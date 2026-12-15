@@ -70,7 +70,10 @@ export type PlanTask = {
   decisions: PlanDecision[];
   /** Ids of tasks that must be done before this one can be marked done. */
   dependsOn: string[];
+  /** Named single-day checkpoints, shown on the task's row in the timeline. */
+  milestones: PlanMilestone[];
 };
+export type PlanMilestone = { id: string; name: string; date: string };
 export type PlanMeta = {
   teamNumber: string;
   teamName: string;
@@ -147,6 +150,19 @@ function decisions(value: unknown): PlanDecision[] {
       .filter((d) => d.text || d.note)
       .map((d) => ({ id: id(d.id, "d"), date: date(d.date), by: line(d.by), text: text(d.text ?? d.note) })),
     "d"
+  );
+}
+
+const MAX_MILESTONES = 50;
+
+/** A milestone is a day, so one without a valid date is dropped. Kept in date order. */
+function milestones(value: unknown): PlanMilestone[] {
+  return uniqueIds(
+    list(value, MAX_MILESTONES)
+      .map((m) => ({ id: id(m.id, "m"), name: line(m.name) || "Milestone", date: date(m.date) }))
+      .filter((m) => m.date)
+      .sort((a, b) => a.date.localeCompare(b.date)),
+    "m"
   );
 }
 
@@ -237,6 +253,7 @@ export function normalizePlan(input: unknown): Plan {
         description: text(t.description),
         decisions: decisions(t.decisions),
         dependsOn: (Array.isArray(t.dependsOn) ? t.dependsOn : []).map(String).slice(0, MAX_DEPENDENCIES),
+        milestones: milestones(t.milestones),
       };
     }),
     "t"
@@ -377,7 +394,7 @@ export function examplePlan(): Plan {
   const T = (
     title: string, ws: string, subteams: string[], assignee: string, start: string, due: string,
     st: PlanStatus, pr: PlanPriority, progress: number, description = "", ds: PlanDecision[] = []
-  ): PlanTask => ({ id: uid("t"), title, workstream: ws, subteams, assignee, start, due, status: st, priority: pr, progress, description, decisions: ds, dependsOn: [] });
+  ): PlanTask => ({ id: uid("t"), title, workstream: ws, subteams, assignee, start, due, status: st, priority: pr, progress, description, decisions: ds, dependsOn: [], milestones: [] });
 
   const tasks = [
     // ---------- Robot ----------
@@ -451,6 +468,13 @@ export function examplePlan(): Plan {
   needs("Define game-specific data fields", "Strategy priorities & robot requirements");
   needs("Match & pit scouting screens", "Define game-specific data fields", "Offline app framework & QR sync");
   needs("Team shirts & buttons", "Sponsor renewal letters & thank-yous");
+
+  const mark = (title: string, name: string, d: string) => { byTitle(title).milestones.push({ id: uid("m"), name, date: d }); };
+  mark("Full robot CAD (V1)", "Drivetrain & frame CAD frozen", "2027-01-24");
+  mark("Mechanism fabrication & assembly", "Robot driving with mechanisms", "2027-02-12");
+  mark("Swerve drive code & odometry", "Practice chassis driving", "2027-01-17");
+  mark("Match & pit scouting screens", "Beta build on tablets", "2027-01-29");
+  mark("Impact Award essay & documentation", "First full draft", "2027-01-10");
 
   return {
     meta: {

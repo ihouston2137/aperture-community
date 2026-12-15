@@ -7,6 +7,7 @@ import {
   addDays,
   daysBetween,
   fmtDate,
+  fmtLong,
   isOverdue,
   progressOf,
   todayISO,
@@ -30,7 +31,7 @@ export function TimelineView() {
     b = addDays(m.firstEvent, 7);
   } else {
     const ds = [
-      ...plan.tasks.flatMap((x) => [x.start, x.due]),
+      ...plan.tasks.flatMap((x) => [x.start, x.due, ...x.milestones.map((ms) => ms.date)]),
       ...plan.workstreams.flatMap((w) => [w.start, w.due]),
       m.kickoff, m.firstEvent, t,
     ].filter(Boolean).sort();
@@ -81,6 +82,18 @@ export function TimelineView() {
     );
   };
 
+  // Sit on the task's own row, on top of its bar; each opens the task it belongs to.
+  const milestones = (tk: PlanTask) =>
+    tk.milestones.filter((ms) => ms.date >= a && ms.date <= b).map((ms) => {
+      const past = ms.date < t;
+      return (
+        <button key={ms.id} type="button" className={`tl-ms ${past ? "past" : ""}`}
+          title={`⚑ ${ms.name} · ${fmtLong(ms.date)} · ${tk.title}`} aria-label={`Milestone ${ms.name}, ${fmtLong(ms.date)}`}
+          style={{ left: x(ms.date) + DW / 2 }}
+          onClick={() => setModal({ kind: "task", id: tk.id })}>⚑</button>
+      );
+    });
+
   const anyFilter = !!(filters.q || filters.st || filters.status || filters.pri || filters.overdue);
   const groups = [
     ...plan.workstreams.map((w) => ({ w, ts: rows.filter((r) => r.workstream === w.id) })),
@@ -102,7 +115,7 @@ export function TimelineView() {
   return (
     <>
       <div className="view-head">
-        <div><h2>Timeline</h2><div className="sub">Tasks grouped by workstream. ◆ marks a workstream due date. Click a bar to edit.</div></div>
+        <div><h2>Timeline</h2><div className="sub">Tasks grouped by workstream. ◆ marks a workstream due date, ⚑ a task milestone. Click a bar to edit.</div></div>
         <div className="actions">
           <div className="seg">
             <button type="button" className={tlMode === "season" ? "on" : ""} onClick={() => setTlMode("season")}>Build season</button>
@@ -115,6 +128,7 @@ export function TimelineView() {
       <div style={{ marginBottom: 10 }}>
         <StatusLegend extra={<>
           <span style={vars({ "--sc": "#ff4d6d" })}><i />Overdue</span>
+          <span className="ms-legend"><b aria-hidden>⚑</b>Milestone</span>
           <span><i style={{ background: "var(--gold)" }} />Today</span>
           <span><i style={{ background: "var(--cyan)" }} />Kickoff</span>
           <span><i style={{ background: "#ff4d6d" }} />{m.firstEventName || "First event"}</span>
@@ -149,7 +163,7 @@ export function TimelineView() {
                     <div className="tl-label" {...clickable(() => setModal({ kind: "task", id: tk.id }))}>
                       <StDots ids={tk.subteams} /><span className={`lt ${isOverdue(tk) ? "late" : ""}`}>{tk.title}</span><DepTag task={tk} />
                     </div>
-                    <div className="tl-track" style={gridBg}>{bar(tk)}</div>
+                    <div className="tl-track" style={gridBg}>{bar(tk)}{milestones(tk)}</div>
                   </div>
                 ))}
               </div>

@@ -17,6 +17,7 @@ import {
   uid,
   wouldCreateCycle,
   type PlanDecision,
+  type PlanMilestone,
   type PlanPriority,
   type PlanStatus,
   type PlanTask,
@@ -111,6 +112,57 @@ function DecisionsEditor({ list, onChange, draft, setDraft }: {
   );
 }
 
+/* ---------------------------------------------------------- milestones */
+
+type MilestoneDraft = { name: string; date: string };
+
+/** A milestone typed into the add row but not yet added — Save keeps it, as with notes. */
+function takeMilestone(m: MilestoneDraft): PlanMilestone | null {
+  const name = m.name.trim();
+  return name && m.date ? { id: uid("m"), name, date: m.date } : null;
+}
+const byDate = (l: PlanMilestone[]) => [...l].sort((a, b) => a.date.localeCompare(b.date));
+
+function MilestonesEditor({ list, onChange, draft, setDraft }: {
+  list: PlanMilestone[];
+  onChange: (l: PlanMilestone[]) => void;
+  draft: MilestoneDraft;
+  setDraft: (m: MilestoneDraft) => void;
+}) {
+  const add = () => {
+    const m = takeMilestone(draft);
+    if (!m) return;
+    onChange(byDate([...list, m]));
+    setDraft({ ...draft, name: "" });
+  };
+  const edit = (mid: string, patch: Partial<PlanMilestone>) => onChange(list.map((m) => (m.id === mid ? { ...m, ...patch } : m)));
+
+  return (
+    <div className="fld full">
+      <label htmlFor="ms-name" style={{ color: "var(--gold)" }}>Milestones</label>
+      <div className="dlist">
+        {list.length ? list.map((m) => (
+          <div key={m.id} className="item ms">
+            <span className="ms-mark" aria-hidden>⚑</span>
+            <input className="inp" type="date" value={m.date} aria-label={`Date of ${m.name}`}
+              onChange={(e) => { if (e.target.value) edit(m.id, { date: e.target.value }); }} />
+            <input className="inp" value={m.name} aria-label="Milestone name" onChange={(e) => edit(m.id, { name: e.target.value })} />
+            <button type="button" className="picon-btn" title="Delete milestone" aria-label={`Delete milestone ${m.name}`}
+              onClick={() => onChange(list.filter((x) => x.id !== m.id))}>✕</button>
+          </div>
+        )) : <div className="sub" style={{ marginBottom: 8 }}>No milestones yet.</div>}
+      </div>
+      <div className="ms-add">
+        <input className="inp" type="date" value={draft.date} onChange={(e) => setDraft({ ...draft, date: e.target.value })} aria-label="Milestone date" />
+        <input id="ms-name" className="inp" placeholder="e.g. Design frozen" value={draft.name}
+          onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) { e.preventDefault(); add(); } }} />
+        <button type="button" className="pbtn" onClick={add} disabled={!draft.name.trim() || !draft.date}>Add</button>
+      </div>
+    </div>
+  );
+}
+
 /* ------------------------------------------------------- dependencies */
 
 function DependenciesEditor({ task, onChange }: { task: PlanTask; onChange: (ids: string[]) => void }) {
@@ -164,10 +216,11 @@ function TaskModal({ id, preset }: { id: string | null; preset?: { ws?: string; 
     existing ? structuredClone(existing) : {
       id: uid("t"), title: "", workstream: preset?.ws || filters.ws || plan.workstreams[0]?.id || "",
       subteams: preset?.st ? [preset.st] : filters.st ? [filters.st] : [],
-      assignee: "", start: todayISO(), due: "", status: "not-started", priority: "medium", progress: 0, description: "", decisions: [], dependsOn: [],
+      assignee: "", start: todayISO(), due: "", status: "not-started", priority: "medium", progress: 0, description: "", decisions: [], dependsOn: [], milestones: [],
     }
   );
   const [note, setNote] = useState<NoteDraft>(emptyNote);
+  const [ms, setMs] = useState<MilestoneDraft>(() => ({ name: "", date: existing?.due || todayISO() }));
   const set = (patch: Partial<PlanTask>) => setT((cur) => ({ ...cur, ...patch }));
   const close = () => setModal(null);
 
@@ -182,8 +235,14 @@ function TaskModal({ id, preset }: { id: string | null; preset?: { ws?: string; 
       const blocked = completionBlocker(plan.tasks, { ...t, title });
       if (blocked) { toast(blocked, true); return; }
     }
+    if (ms.name.trim() && !ms.date) { toast("Give the new milestone a date.", true); return; }
     const extra = takeNote(note);
-    const next: PlanTask = { ...t, title, assignee: t.assignee.trim(), description: t.description.trim(), decisions: extra ? [...t.decisions, extra] : t.decisions };
+    const extraMs = takeMilestone(ms);
+    const milestones = byDate((extraMs ? [...t.milestones, extraMs] : t.milestones).map((m) => ({ ...m, name: m.name.trim() || "Milestone" })));
+    const next: PlanTask = {
+      ...t, title, assignee: t.assignee.trim(), description: t.description.trim(),
+      decisions: extra ? [...t.decisions, extra] : t.decisions, milestones,
+    };
     commit((p) => {
       const i = p.tasks.findIndex((x) => x.id === next.id);
       if (i >= 0) p.tasks[i] = next; else p.tasks.push(next);
@@ -259,6 +318,7 @@ function TaskModal({ id, preset }: { id: string | null; preset?: { ws?: string; 
         </div></div>
       <div className="fld full"><label htmlFor="m-desc">Details</label>
         <textarea id="m-desc" className="inp" rows={3} placeholder="Scope, acceptance criteria, links…" value={t.description} onChange={(e) => set({ description: e.target.value })} /></div>
+      <MilestonesEditor list={t.milestones} onChange={(milestones) => set({ milestones })} draft={ms} setDraft={setMs} />
       <DependenciesEditor task={t} onChange={(dependsOn) => set({ dependsOn })} />
       <DecisionsEditor list={t.decisions} onChange={(decisions) => set({ decisions })} draft={note} setDraft={setNote} />
     </Modal>

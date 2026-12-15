@@ -280,6 +280,13 @@
 .planner-app .tl-note { position: absolute; top: 9px; font-size: 11px; color: var(--dim); }
 .planner-app .tl-ws-bar { position: absolute; top: 13px; height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--wc) 35%, transparent); border: 1px solid var(--wc); }
 .planner-app .tl-diamond { position: absolute; top: 9px; width: 14px; height: 14px; transform: rotate(45deg); margin-left: -7px; background: var(--wc); box-shadow: 0 0 10px var(--wc); }
+.planner-app .tl-ms {
+  position: absolute; top: 3px; z-index: 1; width: 22px; height: 26px; margin-left: -11px; padding: 0; border: none; background: none; cursor: pointer;
+  font-size: 17px; line-height: 26px; color: var(--gold); text-shadow: 0 0 6px rgba(255, 199, 44, .8), 0 1px 2px #000;
+}
+.planner-app .tl-ms.past { color: #c9a640; text-shadow: 0 1px 2px #000; }
+.planner-app .tl-ms:hover, .planner-app .tl-ms:focus-visible { transform: scale(1.25); outline: none; }
+.planner-app .legend .ms-legend b { color: var(--gold); font-size: 13px; line-height: 1; }
 .planner-app .tl-line { position: absolute; top: 0; bottom: 0; width: 2px; z-index: 2; pointer-events: none; }
 .planner-app .tl-line span { position: absolute; top: 44px; left: 5px; font-size: 10px; font-weight: 800; white-space: nowrap; letter-spacing: .08em; text-transform: uppercase; padding: 1px 5px; border-radius: 4px; background: rgba(4, 8, 21, .85); }
 .planner-app .tl-line.today { background: var(--gold); box-shadow: 0 0 12px var(--gold); }
@@ -341,7 +348,17 @@
 .planner-app .range-row input[type=range] { flex: 1; accent-color: var(--gold); }
 .planner-app .range-row output { font-family: var(--mono); width: 44px; text-align: right; color: var(--gold2); }
 .planner-app .dec-add { display: grid; grid-template-columns: 150px 180px 1fr auto; gap: 8px; align-items: start; }
-@media (max-width: 700px) { .planner-app .modal-b { grid-template-columns: 1fr; } .planner-app .dec-add { grid-template-columns: 1fr; } }
+.planner-app .ms-add { display: grid; grid-template-columns: 150px 1fr auto; gap: 8px; align-items: start; }
+.planner-app .dlist .item.ms { display: grid; grid-template-columns: 18px 150px 1fr auto; align-items: center; padding: 6px 10px; }
+.planner-app .ms-mark { color: var(--gold); text-align: center; }
+@media (max-width: 700px) {
+  .planner-app .modal-b { grid-template-columns: 1fr; }
+  .planner-app .dec-add, .planner-app .ms-add { grid-template-columns: 1fr; }
+  .planner-app .dlist .item.ms { grid-template-columns: 18px 1fr auto; }
+  .planner-app .dlist .item.ms input[type="date"] { grid-column: 2; grid-row: 1; }
+  .planner-app .dlist .item.ms input:not([type="date"]) { grid-column: 2; grid-row: 2; }
+  .planner-app .dlist .item.ms .picon-btn { grid-column: 3; grid-row: 1; }
+}
 
 /* settings */
 .planner-app .st-row { display: grid; grid-template-columns: 48px 1fr 80px auto; gap: 10px; align-items: center; padding: 6px 0; }
