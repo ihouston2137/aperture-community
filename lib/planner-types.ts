@@ -68,6 +68,8 @@ export type PlanTask = {
   progress: number;
   description: string;
   decisions: PlanDecision[];
+  /** Ids of tasks that must be done before this one can be marked done. */
+  dependsOn: string[];
 };
 export type PlanMeta = {
   teamNumber: string;
@@ -234,12 +236,96 @@ export function normalizePlan(input: unknown): Plan {
         progress: st === "done" ? 100 : Math.max(0, Math.min(100, Math.round(Number(t.progress) || 0))),
         description: text(t.description),
         decisions: decisions(t.decisions),
+        dependsOn: (Array.isArray(t.dependsOn) ? t.dependsOn : []).map(String).slice(0, MAX_DEPENDENCIES),
       };
     }),
     "t"
   );
 
-  return { meta, subteams, workstreams, tasks };
+  return { meta, subteams, workstreams, tasks: dependencies(tasks) };
+}
+
+const MAX_DEPENDENCIES = 100;
+
+/**
+ * Keeps only dependencies on tasks that exist (not the task itself, no
+ * repeats), then breaks any cycle: a task in a loop could never be finished.
+ * A depth-first walk drops each edge that points back into the current path.
+ */
+function dependencies(tasks: PlanTask[]): PlanTask[] {
+  const ids = new Set(tasks.map((t) => t.id));
+  const cleaned = tasks.map((t) => ({
+    ...t,
+    dependsOn: [...new Set(t.dependsOn)].filter((d) => d !== t.id && ids.has(d)),
+  }));
+  const byId = new Map(cleaned.map((t) => [t.id, t]));
+  const state = new Map<string, 1 | 2>(); // 1 = on the current path, 2 = finished
+  for (const root of cleaned) {
+    if (state.has(root.id)) continue;
+    // Iterative, so a long chain of dependencies cannot overflow the stack.
+    const stack: { t: PlanTask; i: number }[] = [{ t: root, i: 0 }];
+    state.set(root.id, 1);
+    while (stack.length) {
+      const top = stack[stack.length - 1];
+      if (top.i >= top.t.dependsOn.length) {
+        state.set(top.t.id, 2);
+        stack.pop();
+        continue;
+      }
+      const dep = top.t.dependsOn[top.i];
+      const s = state.get(dep);
+      if (s === 1) {
+        top.t.dependsOn.splice(top.i, 1); // back edge: drop it
+      } else {
+        top.i++;
+        if (s === undefined) {
+          state.set(dep, 1);
+          stack.push({ t: byId.get(dep)!, i: 0 });
+        }
+      }
+    }
+  }
+  return cleaned;
+}
+
+/** The unfinished tasks this one is waiting on. */
+export function openDependencies(tasks: PlanTask[], task: Pick<PlanTask, "dependsOn">): PlanTask[] {
+  if (!task.dependsOn.length) return [];
+  const want = new Set(task.dependsOn);
+  return tasks.filter((t) => want.has(t.id) && !isDone(t));
+}
+
+/** Tasks that list this one as a dependency. */
+export function dependentsOf(tasks: PlanTask[], taskId: string): PlanTask[] {
+  return tasks.filter((t) => t.dependsOn.includes(taskId));
+}
+
+/**
+ * Whether making `taskId` depend on `depId` would close a loop — that is,
+ * whether `depId` already depends on `taskId`, directly or through others.
+ */
+export function wouldCreateCycle(tasks: PlanTask[], taskId: string, depId: string): boolean {
+  if (taskId === depId) return true;
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const seen = new Set<string>();
+  const stack = [depId];
+  while (stack.length) {
+    const cur = stack.pop()!;
+    if (cur === taskId) return true;
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    stack.push(...(byId.get(cur)?.dependsOn ?? []));
+  }
+  return false;
+}
+
+/** The message shown when a task cannot be marked done yet, or null when it can. */
+export function completionBlocker(tasks: PlanTask[], task: Pick<PlanTask, "title" | "dependsOn">): string | null {
+  const open = openDependencies(tasks, task);
+  if (!open.length) return null;
+  const names = open.slice(0, 2).map((t) => `“${t.title}”`).join(", ");
+  const more = open.length > 2 ? ` and ${open.length - 2} more` : "";
+  return `“${task.title}” is waiting on ${names}${more}. Finish ${open.length === 1 ? "it" : "those"} first.`;
 }
 
 /* --------------------------------------------------------------- templates */
@@ -291,7 +377,7 @@ export function examplePlan(): Plan {
   const T = (
     title: string, ws: string, subteams: string[], assignee: string, start: string, due: string,
     st: PlanStatus, pr: PlanPriority, progress: number, description = "", ds: PlanDecision[] = []
-  ): PlanTask => ({ id: uid("t"), title, workstream: ws, subteams, assignee, start, due, status: st, priority: pr, progress, description, decisions: ds });
+  ): PlanTask => ({ id: uid("t"), title, workstream: ws, subteams, assignee, start, due, status: st, priority: pr, progress, description, decisions: ds, dependsOn: [] });
 
   const tasks = [
     // ---------- Robot ----------
@@ -353,6 +439,18 @@ export function examplePlan(): Plan {
     T("Pit display & banner", "ws_mktg", ["mktg", "cad", "fab"], "Marketing Lead", "2027-02-01", "2027-02-26", "not-started", "medium", 0),
     T("Robot reveal video", "ws_mktg", ["mktg", "prog"], "Media team", "2027-02-24", "2027-03-03", "not-started", "medium", 0),
   ];
+
+  const byTitle = (title: string) => tasks.find((t) => t.title === title)!;
+  const needs = (title: string, ...deps: string[]) => { byTitle(title).dependsOn = deps.map((d) => byTitle(d).id); };
+  needs("Strategy priorities & robot requirements", "Kickoff game & rules analysis");
+  needs("Full robot CAD (V1)", "Strategy priorities & robot requirements", "Prototype intake concepts", "Prototype scoring mechanism");
+  needs("CAD design review", "Full robot CAD (V1)");
+  needs("Mechanism fabrication & assembly", "CAD design review");
+  needs("Autonomous routines", "Swerve drive code & odometry");
+  needs("Weight check & inspection checklist", "Mechanism fabrication & assembly", "Electrical panel layout & wiring", "Competition bumpers (navy & gold numbers)");
+  needs("Define game-specific data fields", "Strategy priorities & robot requirements");
+  needs("Match & pit scouting screens", "Define game-specific data fields", "Offline app framework & QR sync");
+  needs("Team shirts & buttons", "Sponsor renewal letters & thank-yous");
 
   return {
     meta: {

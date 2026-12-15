@@ -14,7 +14,7 @@ import {
 } from "@/lib/planner-types";
 
 import { FilterBar } from "./views";
-import { StDots, StatusLegend, clickable, filterTasks, usePlanner, vars, wsById } from "./shared";
+import { DepTag, StDots, StatusLegend, clickable, filterTasks, usePlanner, vars, wsById } from "./shared";
 
 const LBL = 290;
 
@@ -147,7 +147,7 @@ export function TimelineView() {
                 {[...ts].sort((p, q) => (p.start || p.due || "9").localeCompare(q.start || q.due || "9")).map((tk) => (
                   <div key={tk.id} className="tl-row">
                     <div className="tl-label" {...clickable(() => setModal({ kind: "task", id: tk.id }))}>
-                      <StDots ids={tk.subteams} /><span className={`lt ${isOverdue(tk) ? "late" : ""}`}>{tk.title}</span>
+                      <StDots ids={tk.subteams} /><span className={`lt ${isOverdue(tk) ? "late" : ""}`}>{tk.title}</span><DepTag task={tk} />
                     </div>
                     <div className="tl-track" style={gridBg}>{bar(tk)}</div>
                   </div>

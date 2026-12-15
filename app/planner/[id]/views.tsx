@@ -11,6 +11,7 @@ import {
   MAX_PROJECT_NAME,
   addDays,
   avg,
+  completionBlocker,
   daysBetween,
   fmtDate,
   fmtLong,
@@ -28,6 +29,7 @@ import {
 } from "@/lib/planner-types";
 
 import {
+  DepTag,
   EMPTY_FILTERS,
   PrioTag,
   StChips,
@@ -290,7 +292,7 @@ export function FilterBar({ status = true, count }: { status?: boolean; count: s
 /* ================================================================ TASKS */
 
 export function TasksView() {
-  const { plan, filters, sortBy, setSortBy, setModal, commit } = usePlanner();
+  const { plan, filters, sortBy, setSortBy, setModal, commit, toast } = usePlanner();
   const rows = filterTasks(plan, filters);
   const { key: k, dir } = sortBy;
   const val = (t: PlanTask): string | number => {
@@ -317,8 +319,12 @@ export function TasksView() {
     </th>
   );
 
-  const setStatus = (id: string, s: PlanStatus) =>
+  const setStatus = (id: string, s: PlanStatus) => {
+    const cur = plan.tasks.find((x) => x.id === id);
+    const blocked = cur && s === "done" ? completionBlocker(plan.tasks, cur) : null;
+    if (blocked) { toast(blocked, true); return; }
     commit((p) => { const t = p.tasks.find((x) => x.id === id); if (t) { t.status = s; if (s === "done") t.progress = 100; } });
+  };
 
   return (
     <>
@@ -342,6 +348,7 @@ export function TasksView() {
                       <button type="button" className="linkish" style={{ color: "var(--text)", fontWeight: 650, fontSize: 14, margin: 0, textAlign: "left" }}
                         onClick={(e) => { e.stopPropagation(); setModal({ kind: "task", id: t.id }); }}>{t.title}</button>{" "}
                       {t.decisions.length ? <span className="dec-ico" title={`${t.decisions.length} decision note(s)`}>◆{t.decisions.length}</span> : null}
+                      <DepTag task={t} />
                     </div>
                     {t.description ? <div className="td-desc">{t.description}</div> : null}
                   </td>
@@ -389,6 +396,8 @@ export function BoardView() {
   const drop = (status: PlanStatus, id: string) => {
     const t = plan.tasks.find((x) => x.id === id);
     if (!t || t.status === status) return;
+    const blocked = status === "done" ? completionBlocker(plan.tasks, t) : null;
+    if (blocked) { toast(blocked, true); return; }
     commit((p) => { const x = p.tasks.find((y) => y.id === id); if (x) { x.status = status; if (status === "done") x.progress = 100; } });
     toast(`“${t.title}” → ${STATUS_BY_KEY[status].label}`);
   };
@@ -422,6 +431,7 @@ export function BoardView() {
                       <PrioTag k={t.priority} />
                       <span className={dueCls(t)}>{t.due ? `Due ${fmtDate(t.due)}` : "No due date"}</span>
                       {t.decisions.length ? <span className="dec-ico">◆{t.decisions.length}</span> : null}
+                      <DepTag task={t} />
                     </div>
                     {t.assignee ? <div className="row2" style={{ marginTop: 5 }}>👤 {t.assignee}</div> : null}
                     {!isDone(t) && progressOf(t) > 0 ? <div className="bar" style={{ marginTop: 8, height: 5 }}><div style={{ width: `${progressOf(t)}%` }} /></div> : null}

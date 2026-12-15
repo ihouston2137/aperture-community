@@ -6,12 +6,16 @@ import {
   PLAN_PRIORITIES,
   PLAN_STATUSES,
   avg,
+  completionBlocker,
+  dependentsOf,
   fmtDate,
   isDone,
   isOverdue,
+  openDependencies,
   progressOf,
   todayISO,
   uid,
+  wouldCreateCycle,
   type PlanDecision,
   type PlanPriority,
   type PlanStatus,
@@ -107,6 +111,50 @@ function DecisionsEditor({ list, onChange, draft, setDraft }: {
   );
 }
 
+/* ------------------------------------------------------- dependencies */
+
+function DependenciesEditor({ task, onChange }: { task: PlanTask; onChange: (ids: string[]) => void }) {
+  const { plan, setModal } = usePlanner();
+  const [pick, setPick] = useState("");
+  const label = (x: PlanTask) => `${wsById(plan, x.workstream)?.name || "—"} › ${x.title}`;
+  const deps = task.dependsOn.map((d) => plan.tasks.find((x) => x.id === d)).filter((x): x is PlanTask => !!x);
+  // Anything that would close a loop is left out, so a task can always be finished eventually.
+  const choices = plan.tasks
+    .filter((x) => !task.dependsOn.includes(x.id) && !wouldCreateCycle(plan.tasks, task.id, x.id))
+    .sort((a, b) => label(a).localeCompare(label(b)));
+  const blocks = dependentsOf(plan.tasks, task.id);
+  const add = (depId: string) => { if (depId) onChange([...task.dependsOn, depId]); setPick(""); };
+
+  return (
+    <div className="fld full">
+      <label htmlFor="m-dep">Depends on</label>
+      <div className="dlist">
+        {deps.length ? deps.map((d) => (
+          <div key={d.id} className="item dep">
+            <span className={`dep-mark ${isDone(d) ? "ok" : ""}`} aria-hidden>{isDone(d) ? "✓" : "⛓"}</span>
+            <span className="x">{label(d)}</span>
+            <StatusPill k={d.status} />
+            <button type="button" className="picon-btn" title="Remove dependency" aria-label={`Remove dependency on ${d.title}`}
+              onClick={() => onChange(task.dependsOn.filter((x) => x !== d.id))}>✕</button>
+          </div>
+        )) : <div className="sub" style={{ marginBottom: 8 }}>No dependencies — this task can be finished any time.</div>}
+      </div>
+      <select id="m-dep" className="inp" value={pick} onChange={(e) => add(e.target.value)} disabled={!choices.length}>
+        <option value="">{choices.length ? "＋ Add a task this one waits on…" : "No other tasks to depend on"}</option>
+        {choices.map((x) => <option key={x.id} value={x.id}>{label(x)}{isDone(x) ? " ✓" : ""}</option>)}
+      </select>
+      {blocks.length ? (
+        <div className="dep-blocks">
+          <span className="sub">Blocks:</span>
+          {blocks.map((b) => (
+            <button key={b.id} type="button" className="linkish" onClick={() => setModal({ kind: "task", id: b.id })}>{b.title}</button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /* ------------------------------------------------------------------ task */
 
 function TaskModal({ id, preset }: { id: string | null; preset?: { ws?: string; st?: string } }) {
@@ -116,7 +164,7 @@ function TaskModal({ id, preset }: { id: string | null; preset?: { ws?: string; 
     existing ? structuredClone(existing) : {
       id: uid("t"), title: "", workstream: preset?.ws || filters.ws || plan.workstreams[0]?.id || "",
       subteams: preset?.st ? [preset.st] : filters.st ? [filters.st] : [],
-      assignee: "", start: todayISO(), due: "", status: "not-started", priority: "medium", progress: 0, description: "", decisions: [],
+      assignee: "", start: todayISO(), due: "", status: "not-started", priority: "medium", progress: 0, description: "", decisions: [], dependsOn: [],
     }
   );
   const [note, setNote] = useState<NoteDraft>(emptyNote);
@@ -124,11 +172,16 @@ function TaskModal({ id, preset }: { id: string | null; preset?: { ws?: string; 
   const close = () => setModal(null);
 
   if (id && !existing) return null;
+  const openCount = openDependencies(plan.tasks, t).length;
 
   const save = () => {
     const title = t.title.trim();
     if (!title) { toast("Give the task a name.", true); return; }
     if (t.start && t.due && t.due < t.start) { toast("Due date is before the start date.", true); return; }
+    if (t.status === "done" && existing?.status !== "done") {
+      const blocked = completionBlocker(plan.tasks, { ...t, title });
+      if (blocked) { toast(blocked, true); return; }
+    }
     const extra = takeNote(note);
     const next: PlanTask = { ...t, title, assignee: t.assignee.trim(), description: t.description.trim(), decisions: extra ? [...t.decisions, extra] : t.decisions };
     commit((p) => {
@@ -144,8 +197,12 @@ function TaskModal({ id, preset }: { id: string | null; preset?: { ws?: string; 
       footer={<>
         {id ? <>
           <button type="button" className="pbtn danger" onClick={() => {
-            if (!window.confirm("Delete this task?")) return;
-            commit((p) => { p.tasks = p.tasks.filter((x) => x.id !== id); });
+            const n = dependentsOf(plan.tasks, id).length;
+            if (!window.confirm(`Delete this task?${n ? ` ${n} other task${n === 1 ? "" : "s"} depend${n === 1 ? "s" : ""} on it; that dependency will be removed.` : ""}`)) return;
+            commit((p) => {
+              p.tasks = p.tasks.filter((x) => x.id !== id);
+              p.tasks.forEach((x) => { x.dependsOn = x.dependsOn.filter((d) => d !== id); });
+            });
             close(); toast("Task deleted");
           }}>Delete</button>
           <button type="button" className="pbtn ghost" onClick={() => {
@@ -185,7 +242,11 @@ function TaskModal({ id, preset }: { id: string | null; preset?: { ws?: string; 
       <div className="fld"><label htmlFor="m-status">Status</label>
         <select id="m-status" className="inp" value={t.status}
           onChange={(e) => { const s = e.target.value as PlanStatus; set(s === "done" ? { status: s, progress: 100 } : { status: s }); }}>
-          {PLAN_STATUSES.map((s) => <option key={s.k} value={s.k}>{s.label}</option>)}
+          {PLAN_STATUSES.map((s) => (
+            <option key={s.k} value={s.k} disabled={s.k === "done" && t.status !== "done" && openCount > 0}>
+              {s.label}{s.k === "done" && t.status !== "done" && openCount > 0 ? ` (waiting on ${openCount})` : ""}
+            </option>
+          ))}
         </select></div>
       <div className="fld"><label htmlFor="m-pri">Priority</label>
         <select id="m-pri" className="inp" value={t.priority} onChange={(e) => set({ priority: e.target.value as PlanPriority })}>
@@ -198,6 +259,7 @@ function TaskModal({ id, preset }: { id: string | null; preset?: { ws?: string; 
         </div></div>
       <div className="fld full"><label htmlFor="m-desc">Details</label>
         <textarea id="m-desc" className="inp" rows={3} placeholder="Scope, acceptance criteria, links…" value={t.description} onChange={(e) => set({ description: e.target.value })} /></div>
+      <DependenciesEditor task={t} onChange={(dependsOn) => set({ dependsOn })} />
       <DecisionsEditor list={t.decisions} onChange={(decisions) => set({ decisions })} draft={note} setDraft={setNote} />
     </Modal>
   );

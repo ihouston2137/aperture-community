@@ -8,6 +8,7 @@ import {
   daysBetween,
   isDone,
   isOverdue,
+  openDependencies,
   todayISO,
   type Plan,
   type PlanPriority,
@@ -165,6 +166,16 @@ export function StatusLegend({ extra }: { extra?: React.ReactNode }) {
       {extra}
     </div>
   );
+}
+
+/** "⛓ 2" when a task is waiting on unfinished tasks; nothing once it can be finished. */
+export function DepTag({ task }: { task: PlanTask }) {
+  const { plan } = usePlanner();
+  if (isDone(task)) return null;
+  const open = openDependencies(plan.tasks, task);
+  if (!open.length) return null;
+  const names = open.map((t) => t.title).join(", ");
+  return <span className="dep-ico" title={`Waiting on: ${names}`} aria-label={`Waiting on ${open.length} task${open.length === 1 ? "" : "s"}: ${names}`}>⛓{open.length}</span>;
 }
 
 /** Opens on Enter and Space too, so the clickable cards and rows work from the keyboard. */
